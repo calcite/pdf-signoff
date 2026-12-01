@@ -28,6 +28,8 @@ from pyhanko_certvalidator.errors import InvalidCertificateError
 
 import pdf_signoff.crypto as crypto_module
 from pdf_signoff import cli
+from pdf_signoff.batch import BatchItem, BatchManifest, read_batch_result
+from pdf_signoff.batch_review import BatchReviewSession, create_batch_review_app
 from pdf_signoff.crypto import L1Signer, L1SigningError, load_l1_signer
 from pdf_signoff.inspection import inspect_pdf
 from pdf_signoff.profile import load_profile
@@ -358,6 +360,45 @@ def test_signed_input_requires_expert_override_in_every_supported_mode(
     assert allowed.stderr.endswith(f"Saved signed PDF: {output}\n")
     assert output.is_file()
     assert review_calls == (1 if mode == "review" else 0)
+
+
+def test_batch_review_cannot_save_a_signed_input(
+    signing_files: tuple[Path, Path, Path], credential: Credential, tmp_path: Path
+) -> None:
+    input_pdf, png, profile_path = signing_files
+    signer = load_l1_signer(credential.config, environ={PASSWORD_ENV: PASSWORD})
+    signer.sign(input_pdf)
+    source = input_pdf.read_bytes()
+    output = tmp_path / "batch-signed.pdf"
+    result_path = tmp_path / "batch-result.json"
+    manifest = BatchManifest(
+        version=1,
+        items=[
+            BatchItem(
+                id="a", display_name=input_pdf.name, input=input_pdf, output=output
+            )
+        ],
+    )
+    session = BatchReviewSession(
+        manifest,
+        signature_png=png,
+        result_path=result_path,
+        default_signature_width=0.16,
+    )
+    headers = {"Authorization": f"Bearer {session.token}"}
+    placements = [p.model_dump() for p in load_profile(profile_path).placements]
+    with TestClient(create_batch_review_app(session)) as client:
+        metadata = client.get("/api/session", headers=headers).json()["item"]
+        assert "cryptographic signature" in metadata["error"]
+        refused = client.post(
+            "/api/save", headers=headers, json={"itemId": "a", "placements": placements}
+        )
+        assert refused.status_code == 409
+        summary = client.post("/api/skip", headers=headers, json={"itemId": "a"})
+        assert summary.json()["summary"][0]["status"] == "failed"
+    assert read_batch_result(result_path).items["a"].status == "failed"
+    assert input_pdf.read_bytes() == source
+    assert not output.exists()
 
 
 def test_malformed_filled_signature_dictionary_is_still_detected(

@@ -1,0 +1,811 @@
+<title>PDF Signoff Code Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,600;1,400&family=Public+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+
+<style>
+:root {
+  --paper:      #F3F5F8;
+  --surface:    #FFFFFF;
+  --surface-2:  #EBEEF4;
+  --rule:       #D6DBE5;
+  --rule-soft:  #E4E8F0;
+  --ink:        #161A22;
+  --ink-2:      #39404F;
+  --muted:      #5E6678;
+  --accent:     #2C4BA0;
+  --accent-dim: #6E86C8;
+  --sev-high:   #A32232;
+  --sev-med:    #8A6410;
+  --sev-low:    #4E5871;
+  --seal:       #1C6B59;
+  --sev-high-bg: #F7E6E8;
+  --sev-med-bg:  #F6EEDC;
+  --sev-low-bg:  #E7EAF1;
+  --seal-bg:     #DEEDE8;
+  --shadow: 0 1px 2px rgba(22, 26, 34, .05), 0 8px 24px -16px rgba(22, 26, 34, .28);
+
+  --f-display: "Spectral", Georgia, "Times New Roman", serif;
+  --f-body: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper:      #101319;
+    --surface:    #181B23;
+    --surface-2:  #1F232D;
+    --rule:       #2C323F;
+    --rule-soft:  #242935;
+    --ink:        #E7EAF1;
+    --ink-2:      #C0C6D4;
+    --muted:      #939BAD;
+    --accent:     #8CA6EE;
+    --accent-dim: #5A6E9E;
+    --sev-high:   #E9808B;
+    --sev-med:    #D9A845;
+    --sev-low:    #9AA4BE;
+    --seal:       #4FC2A4;
+    --sev-high-bg: #331C21;
+    --sev-med-bg:  #322817;
+    --sev-low-bg:  #232734;
+    --seal-bg:     #16302B;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -16px rgba(0, 0, 0, .8);
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper:      #101319;
+  --surface:    #181B23;
+  --surface-2:  #1F232D;
+  --rule:       #2C323F;
+  --rule-soft:  #242935;
+  --ink:        #E7EAF1;
+  --ink-2:      #C0C6D4;
+  --muted:      #939BAD;
+  --accent:     #8CA6EE;
+  --accent-dim: #5A6E9E;
+  --sev-high:   #E9808B;
+  --sev-med:    #D9A845;
+  --sev-low:    #9AA4BE;
+  --seal:       #4FC2A4;
+  --sev-high-bg: #331C21;
+  --sev-med-bg:  #322817;
+  --sev-low-bg:  #232734;
+  --seal-bg:     #16302B;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -16px rgba(0, 0, 0, .8);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--f-body);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wrap {
+  max-width: 61rem;
+  margin: 0 auto;
+  padding: 3.5rem 1.5rem 6rem;
+}
+
+/* ---------- masthead ---------- */
+
+.masthead {
+  display: grid;
+  gap: 1.25rem;
+  padding-bottom: 2rem;
+  border-bottom: 2px solid var(--ink);
+}
+
+.eyebrow {
+  font-family: var(--f-mono);
+  font-size: .72rem;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0;
+}
+
+h1 {
+  font-family: var(--f-display);
+  font-weight: 600;
+  font-size: clamp(2.4rem, 6vw, 3.6rem);
+  line-height: 1.04;
+  letter-spacing: -.015em;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.standfirst {
+  font-family: var(--f-display);
+  font-size: 1.16rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+  max-width: 46ch;
+  margin: 0;
+}
+
+.slugline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1.75rem;
+  font-family: var(--f-mono);
+  font-size: .78rem;
+  color: var(--muted);
+}
+.slugline b { color: var(--ink-2); font-weight: 600; }
+
+/* ---------- verification strip ---------- */
+
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0;
+  margin: 2.25rem 0 0;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.check {
+  padding: .9rem 1.1rem;
+  border-right: 1px solid var(--rule-soft);
+  display: grid;
+  gap: .15rem;
+}
+.check:last-child { border-right: 0; }
+
+.check dt {
+  font-family: var(--f-mono);
+  font-size: .68rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.check dd {
+  margin: 0;
+  font-family: var(--f-mono);
+  font-size: .95rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--seal);
+}
+
+/* ---------- prose ---------- */
+
+section { margin-top: 3.5rem; }
+
+h2 {
+  font-family: var(--f-display);
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  margin: 0 0 .35rem;
+  text-wrap: balance;
+}
+
+.section-note {
+  color: var(--muted);
+  font-size: .92rem;
+  margin: 0 0 1.75rem;
+  max-width: 62ch;
+}
+
+p.body { max-width: 66ch; color: var(--ink-2); }
+
+/* ---------- severity ledger ---------- */
+
+.ledger {
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.ledger-row {
+  display: grid;
+  grid-template-columns: 4.25rem 1fr auto;
+  align-items: baseline;
+  gap: 1rem;
+  padding: .7rem 1.1rem;
+  border-top: 1px solid var(--rule-soft);
+  text-decoration: none;
+  color: inherit;
+}
+.ledger-row:first-child { border-top: 0; }
+.ledger-row:hover { background: var(--surface-2); }
+.ledger-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.ledger-id {
+  font-family: var(--f-mono);
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ledger-title { font-size: .95rem; }
+.ledger-task {
+  font-family: var(--f-mono);
+  font-size: .74rem;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* ---------- findings ---------- */
+
+.finding {
+  margin-top: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-left: 4px solid var(--rail);
+  border-radius: 3px;
+  box-shadow: var(--shadow);
+  scroll-margin-top: 1.5rem;
+}
+.finding.high { --rail: var(--sev-high); }
+.finding.med  { --rail: var(--sev-med); }
+.finding.low  { --rail: var(--sev-low); }
+
+.finding-head {
+  padding: 1.25rem 1.5rem 1rem;
+  border-bottom: 1px solid var(--rule-soft);
+  display: grid;
+  gap: .55rem;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  font-family: var(--f-mono);
+  font-size: .7rem;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.tag-id { font-weight: 600; color: var(--muted); }
+
+.chip {
+  padding: .12rem .5rem;
+  border-radius: 2px;
+  font-weight: 600;
+}
+.chip.high { background: var(--sev-high-bg); color: var(--sev-high); }
+.chip.med  { background: var(--sev-med-bg);  color: var(--sev-med); }
+.chip.low  { background: var(--sev-low-bg);  color: var(--sev-low); }
+
+.chip.verified {
+  background: var(--seal-bg);
+  color: var(--seal);
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+}
+.chip.reasoned {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--rule);
+}
+
+.tag-task {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: .06em;
+}
+
+.finding h3 {
+  font-family: var(--f-display);
+  font-size: 1.3rem;
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.where {
+  font-family: var(--f-mono);
+  font-size: .78rem;
+  color: var(--muted);
+}
+.where span { color: var(--ink-2); }
+
+.finding-body { padding: 1.25rem 1.5rem 1.5rem; display: grid; gap: 1rem; }
+.finding-body p { margin: 0; max-width: 68ch; color: var(--ink-2); }
+
+.evidence {
+  background: var(--surface-2);
+  border-left: 2px solid var(--accent-dim);
+  border-radius: 0 2px 2px 0;
+  padding: .8rem 1rem;
+  overflow-x: auto;
+}
+.evidence pre {
+  margin: 0;
+  font-family: var(--f-mono);
+  font-size: .78rem;
+  line-height: 1.65;
+  color: var(--ink-2);
+  white-space: pre;
+}
+
+.fix {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: .75rem;
+  align-items: start;
+  padding-top: .35rem;
+  border-top: 1px dashed var(--rule);
+}
+.fix-label {
+  font-family: var(--f-mono);
+  font-size: .68rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--seal);
+  font-weight: 600;
+  padding-top: .28rem;
+}
+.fix p { color: var(--ink); }
+
+code {
+  font-family: var(--f-mono);
+  font-size: .86em;
+  background: var(--surface-2);
+  padding: .08em .34em;
+  border-radius: 2px;
+  color: var(--ink);
+}
+.evidence code, .where code { background: none; padding: 0; }
+
+/* ---------- sound list ---------- */
+
+.sound {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1px;
+  background: var(--rule-soft);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.sound div {
+  background: var(--surface);
+  padding: .95rem 1.15rem;
+  display: grid;
+  gap: .25rem;
+  align-content: start;
+}
+.sound h4 {
+  margin: 0;
+  font-size: .82rem;
+  font-family: var(--f-mono);
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--seal);
+}
+.sound p { margin: 0; font-size: .88rem; color: var(--muted); }
+
+/* ---------- footer ---------- */
+
+.colophon {
+  margin-top: 4rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--rule);
+  font-size: .85rem;
+  color: var(--muted);
+  max-width: 66ch;
+}
+.colophon code { font-size: .82em; }
+
+@media (max-width: 34rem) {
+  .ledger-row { grid-template-columns: 3.5rem 1fr; }
+  .ledger-task { grid-column: 2; }
+  .tag-task { margin-left: 0; width: 100%; }
+  .fix { grid-template-columns: 1fr; gap: .35rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <p class="eyebrow">Code review &middot; pdf-signoff 0.1.0</p>
+    <h1>PDF Signoff Code Review</h1>
+    <p class="standfirst">A disciplined codebase. Twelve findings, all at its edges — the CLI contract, profile reuse, and what the tool tells you when something goes wrong.</p>
+    <div class="slugline">
+      <span>Reviewed <b>2026-09-07</b></span>
+      <span>Branch <b>master</b> at <b>cf961c0</b></span>
+      <span><b>739</b> statements &middot; <b>~1.2k</b> lines frontend</span>
+    </div>
+  </header>
+
+  <dl class="checks">
+    <div class="check"><dt>pytest</dt><dd>213 passed</dd></div>
+    <div class="check"><dt>coverage</dt><dd>100.00%</dd></div>
+    <div class="check"><dt>ruff check</dt><dd>clean</dd></div>
+    <div class="check"><dt>ruff format</dt><dd>24 files ok</dd></div>
+    <div class="check"><dt>mypy</dt><dd>10 files ok</dd></div>
+  </dl>
+
+  <section>
+    <h2>What this review found</h2>
+    <p class="body">The gate checks above all pass on the current tree, and that is a fair summary of the code itself. Module boundaries are real rather than nominal: coordinate conversion lives in exactly one place, the output commit is genuinely transactional, the review server refuses to bind off-loopback, and the L0 stamping path validates the physical aspect ratio of every rectangle against the PNG rather than silently distorting it. The security posture documented in the README is the posture the code actually implements.</p>
+    <p class="body">So the findings below are not about the core. Eleven of the twelve sit at the boundary between the tool and the person or agent driving it: an option that is ignored instead of refused, a config key that validates but does nothing, an error message that tells you nothing, a Save button that goes dead without saying why. For a utility whose stated product API is its command line and whose stated audience is unattended agents, that boundary is the product.</p>
+    <p class="body">One finding (<a href="#ps-01" style="color:var(--accent)">PS&#8209;01</a>) is worth acting on before the next release. Each finding is filed as a Backlog task; the ID is on the right of every row.</p>
+  </section>
+
+  <section>
+    <h2>Findings</h2>
+    <p class="section-note">Ordered by severity. Nine were reproduced against the working tree; three are read from the source and marked accordingly.</p>
+
+    <nav class="ledger">
+      <a class="ledger-row" href="#ps-01"><span class="ledger-id" style="color:var(--sev-high)">PS-01</span><span class="ledger-title">Unrecognized options are silently ignored</span><span class="ledger-task">TASK-002</span></a>
+      <a class="ledger-row" href="#ps-02"><span class="ledger-id" style="color:var(--sev-med)">PS-02</span><span class="ledger-title">Profile matching skips pages the profile omits</span><span class="ledger-task">TASK-003</span></a>
+      <a class="ledger-row" href="#ps-03"><span class="ledger-id" style="color:var(--sev-med)">PS-03</span><span class="ledger-title"><code>general.log_level</code> is a documented no-op</span><span class="ledger-task">TASK-004</span></a>
+      <a class="ledger-row" href="#ps-04"><span class="ledger-id" style="color:var(--sev-med)">PS-04</span><span class="ledger-title">Every L1 failure reports the same sentence</span><span class="ledger-task">TASK-005</span></a>
+      <a class="ledger-row" href="#ps-05"><span class="ledger-id" style="color:var(--sev-med)">PS-05</span><span class="ledger-title">Preloaded placements can dead-lock the Save button</span><span class="ledger-task">TASK-006</span></a>
+      <a class="ledger-row" href="#ps-06"><span class="ledger-id" style="color:var(--sev-low)">PS-06</span><span class="ledger-title">Review UI reports the wrong error, sometimes none</span><span class="ledger-task">TASK-007</span></a>
+      <a class="ledger-row" href="#ps-07"><span class="ledger-id" style="color:var(--sev-low)">PS-07</span><span class="ledger-title">Signed PDFs are written 0600, ignoring umask</span><span class="ledger-task">TASK-008</span></a>
+      <a class="ledger-row" href="#ps-08"><span class="ledger-id" style="color:var(--sev-low)">PS-08</span><span class="ledger-title">Routes reach into private session attributes</span><span class="ledger-task">TASK-009</span></a>
+      <a class="ledger-row" href="#ps-09"><span class="ledger-id" style="color:var(--sev-low)">PS-09</span><span class="ledger-title">No <code>--version</code> on a published CLI</span><span class="ledger-task">TASK-010</span></a>
+      <a class="ledger-row" href="#ps-10"><span class="ledger-id" style="color:var(--sev-low)">PS-10</span><span class="ledger-title">No CSP, framing policy, or Host allowlist</span><span class="ledger-task">TASK-011</span></a>
+      <a class="ledger-row" href="#ps-11"><span class="ledger-id" style="color:var(--sev-low)">PS-11</span><span class="ledger-title">Every page rasterises at mount, unbounded</span><span class="ledger-task">TASK-012</span></a>
+      <a class="ledger-row" href="#ps-12"><span class="ledger-id" style="color:var(--sev-low)">PS-12</span><span class="ledger-title">Bare <code>npm audit</code> gates the release workflow</span><span class="ledger-task">TASK-013</span></a>
+    </nav>
+
+    <!-- PS-01 -->
+    <article class="finding high" id="ps-01">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-01</span>
+          <span class="chip high">High</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-002</span>
+        </div>
+        <h3>A mistyped option is discarded, and <code>--auto</code> quietly becomes review mode</h3>
+        <p class="where"><span>pdf_signoff/cli.py:72&ndash;77</span> &middot; <code>context_settings</code></p>
+      </div>
+      <div class="finding-body">
+        <p>The command sets <code>ignore_unknown_options</code> and <code>allow_extra_args</code> so Onacol can consume nested config options like <code>--general--log-level</code>. The side effect is that any token Onacol does not recognise is thrown away without a diagnostic.</p>
+        <p>Because <code>--autoo</code> never sets <code>automatic</code>, the run falls through to interactive review, opens a loopback server, and blocks in <code>session.wait_for_result()</code> until killed. In the unattended agent workflow this tool is built for, one mistyped character turns a headless signing run into a process that hangs forever.</p>
+        <div class="evidence"><pre>$ pdf-signoff t.pdf --signature sig.png \
+      --autoo --no-such-flag --open-browser false --output o1.pdf
+
+(no error, no warning; process blocks in review mode
+ until SIGTERM at 120s)</pre></div>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Check leftover <code>ctx.args</code> against the Onacol schema before any PDF inspection runs, and raise <code>UsageError</code> naming the offending token. Keep nested options working; refuse everything else.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-02 -->
+    <article class="finding med" id="ps-02">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-02</span>
+          <span class="chip med">Medium</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-003</span>
+        </div>
+        <h3>Profile matching only checks the pages the profile chose to list</h3>
+        <p class="where"><span>pdf_signoff/inspection.py:184</span> &middot; <span>pdf_signoff/profile.py:69</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>validate_profile_match</code> iterates <code>profile.match.pages</code>. Nothing requires that list to cover every page, to be free of duplicates, or to include the pages the placements actually reference. A profile can declare <code>page_count: 2</code>, describe page 1, and place its signature on page 2 — whose CropBox size and rotation are then never compared to the document.</p>
+        <p>Profiles the tool emits always list every page, so this only reaches hand-edited or truncated input. But rotation changes how a normalized placement maps onto the page, and the README promises the profile is checked against the PDF before reuse.</p>
+        <div class="evidence"><pre>Document: page 1 = 595 x 842 pt, page 2 = 842 x 595 pt
+
+Profile: page_count 2, match.pages = [page 1 only]
+         placements  = [{ "page": 2, ... }]
+
+  -> page 2 geometry NEVER validated -> accepted
+  -> duplicate page-1 entries        -> accepted</pre></div>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>In <code>MatchSpec.validate_page_references</code>, require <code>match.pages</code> to describe pages 1&hellip;<code>page_count</code> exactly once — or, at minimum, require every placement's page to appear in the list.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-03 -->
+    <article class="finding med" id="ps-03">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-03</span>
+          <span class="chip med">Medium</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-004</span>
+        </div>
+        <h3><code>general.log_level</code> validates, changes the config, and does nothing</h3>
+        <p class="where"><span>pdf_signoff/default_config.yaml:1&ndash;7</span> &middot; spec &sect;21 &middot; README &sect;Configuration</p>
+      </div>
+      <div class="finding-body">
+        <p>The specification requires Python <code>logging</code> directed to stderr. The bundled config exposes <code>general.log_level</code> with a DEBUG&hellip;CRITICAL schema, and the README documents <code>--general--log-level DEBUG</code> as a worked example. No code reads the value.</p>
+        <p>Every diagnostic goes through <code>click.echo(..., err=True)</code> at fixed verbosity, and the only <code>logging</code> call in the package is one hard-coded error in <code>ReviewServer.stop</code>. This is worse than not offering the knob, because it is the first thing an operator reaches for when a signing run fails.</p>
+        <div class="evidence"><pre>$ grep -rn "log_level" pdf_signoff/
+pdf_signoff/default_config.yaml:2:  log_level:
+
+# no basicConfig, no setLevel, no read of
+# config["general"]["log_level"] anywhere in the package</pre></div>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Decide one way. Either wire the level into a real logging setup — never emitting the session token or the PKCS#12 password at DEBUG, and never touching stdout — or drop the option from the schema, README, and spec.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-04 -->
+    <article class="finding med" id="ps-04">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-04</span>
+          <span class="chip med">Medium</span>
+          <span class="chip reasoned">&#9675; From source</span>
+          <span class="tag-task">TASK-005</span>
+        </div>
+        <h3>An expired certificate and a full disk produce the same message</h3>
+        <p class="where"><span>pdf_signoff/crypto.py:56&ndash;57</span> &middot; <span>pdf_signoff/cli.py:203&ndash;216</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>L1Signer.sign</code> catches every exception from pyHanko and re-raises <code>L1SigningError("Cryptographic PDF signing failed.")</code>. <code>main</code> renders only <code>str(exc)</code> through <code>ClickException</code>, so that one sentence is the entire operator-facing account of the failure.</p>
+        <p>The secret-safety instinct is right and should be kept — pyHanko messages can name credential paths and signer details. But exception <em>types</em> are not secrets, and without them a failed L1 run cannot be diagnosed from the terminal at all.</p>
+        <div class="evidence"><pre>except Exception as exc:
+    raise L1SigningError("Cryptographic PDF signing failed.") from exc
+
+# cause is chained, but ClickException prints str(exc) only,
+# so the chain never reaches the operator</pre></div>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Report the cause category — credential, certificate, PDF structure, I/O — while keeping the password and key material out of every stream. The chained cause pairs naturally with whatever <a href="#ps-03" style="color:var(--accent)">PS&#8209;03</a> settles for verbosity.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-05 -->
+    <article class="finding med" id="ps-05">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-05</span>
+          <span class="chip med">Medium</span>
+          <span class="chip reasoned">&#9675; From source</span>
+          <span class="tag-task">TASK-006</span>
+        </div>
+        <h3>Reviewing a profile made with a different signature leaves Save permanently dead</h3>
+        <p class="where"><span>frontend/src/placement.ts:192</span> &middot; <span>frontend/src/placement.ts:49</span> &middot; <span>frontend/src/App.vue:40</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>isPlacementStateValid</code> requires every placement to sit within 5% of the current PNG aspect ratio, and applies that to placements preloaded from <code>--coords</code> exactly as to freshly drawn ones. <code>initializePlacements</code> copies the stored width and height verbatim rather than re-deriving the height from the current image.</p>
+        <p>Load a profile whose signature had a different shape and <code>canSave</code> is false forever. Nothing on screen says so: the status line shows no message, and the user is looking at a rendered document with visible signatures on it and a button that does nothing.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Either re-derive preloaded heights from the current PNG on load, or keep the strict check and name the inconsistent pages on screen. Save should never be disabled without a visible reason.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-06 -->
+    <article class="finding low" id="ps-06">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-06</span>
+          <span class="chip low">Low</span>
+          <span class="chip reasoned">&#9675; From source</span>
+          <span class="tag-task">TASK-007</span>
+        </div>
+        <h3>The review UI reports the wrong error, and sometimes hides it</h3>
+        <p class="where"><span>frontend/src/App.vue:53</span> &middot; <span>frontend/src/App.vue:181&ndash;186</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>reportError</code> discards its argument and always sets <em>&ldquo;Unable to load the review session.&rdquo;</em> It is wired to the <code>error</code> event from <code>PdfDocument</code> and <code>PdfPage</code>, so a mid-session canvas render failure reports a misleading load error.</p>
+        <p>Separately, the status line branches <code>saved</code>, then <code>saving</code>, then <code>placeMode</code>, and only then <code>errorMessage</code>. Any error raised while place mode is active is rendered invisible by the earlier branch.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Distinguish load, per-page render, and save failures, and give the error its own slot so place mode cannot suppress it.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-07 -->
+    <article class="finding low" id="ps-07">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-07</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-008</span>
+        </div>
+        <h3>Published PDFs inherit <code>mkstemp</code>'s 0600, not the umask</h3>
+        <p class="where"><span>pdf_signoff/output.py:71&ndash;91</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>write_output_atomically</code> stages through <code>tempfile.mkstemp</code>, which creates at 0600. Neither <code>os.replace</code> nor <code>os.link</code> changes the mode, so the signed PDF keeps 0600 and ignores the process umask.</p>
+        <p>Restrictive permissions on a signed document are defensible and may be the intent — but nothing in the code, README, or spec records the choice, so it currently reads as an artifact of <code>mkstemp</code>. It is a surprise when the output feeds a shared directory or another service account, which is a realistic shape for these workflows.</p>
+        <div class="evidence"><pre>write_output_atomically(out, lambda p: p.write_bytes(b"%PDF-1.4\n"))
+
+expected under default umask: 0644
+actual mode:                  0o600</pre></div>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Choose the permission model deliberately, apply it explicitly in the staging path, and state it in the README where the output commit is described.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-08 -->
+    <article class="finding low" id="ps-08">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-08</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-009</span>
+        </div>
+        <h3>Route handlers read the session's private attributes</h3>
+        <p class="where"><span>pdf_signoff/server.py:335</span> &middot; <span>pdf_signoff/server.py:339</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>/api/document</code> and <code>/api/signature</code> read <code>session._input_pdf</code> and <code>session._signature_png</code> directly. <code>ReviewSession</code> otherwise keeps a deliberate private boundary, offering <code>token</code>, <code>is_active</code>, and <code>metadata</code> as its public surface; these two reads are the only crossings.</p>
+        <p>A small change — but those private names are precisely the state deciding which files the server will hand to a browser, so the contract is worth keeping inside the class.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Add read-only properties for the two paths and use them from the routes.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-09 -->
+    <article class="finding low" id="ps-09">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-09</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-010</span>
+        </div>
+        <h3>A published CLI with no way to ask which version it is</h3>
+        <p class="where"><span>pdf_signoff/cli.py:72&ndash;138</span> &middot; <span>pdf_signoff/__init__.py:6</span></p>
+      </div>
+      <div class="finding-body">
+        <p>The console script has no <code>--version</code>. <code>__version__</code> exists and the package is on PyPI, but an installed binary cannot report itself.</p>
+        <p>Every emitted placement profile and every signed PDF is the output of a specific build, and the stated audience is agents capturing that output into a workflow. Recording provenance currently means inspecting the Python environment instead of asking the tool.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Add an eager <code>--version</code> that reads installed package metadata — not a second hard-coded literal — and exits before the required arguments are enforced.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-10 -->
+    <article class="finding low" id="ps-10">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-10</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-011</span>
+        </div>
+        <h3>Hardening gap: no CSP, no framing policy, no Host allowlist</h3>
+        <p class="where"><span>pdf_signoff/server.py:501&ndash;504</span> &middot; <code>_harden</code></p>
+      </div>
+      <div class="finding-body">
+        <p><code>_harden</code> sets <code>Cache-Control: no-store</code> and <code>X-Content-Type-Options: nosniff</code> and nothing else. There is no <code>Content-Security-Policy</code>, no framing restriction, and the middleware never compares the <code>Host</code> header to the address it bound to.</p>
+        <p>To be clear about severity: the 256-bit session token is what actually stops unrelated pages and DNS-rebinding attempts, and it does that job — a rebound origin carries no cookie for <code>127.0.0.1</code>. This is defence in depth, not a live hole. But the page renders an arbitrary user-supplied PDF through PDF.js, every asset is first-party and bundled, and the app loads nothing from the network, so a strict policy costs nothing and matches the posture the README already claims.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Send a same-origin-only policy with <code>frame-ancestors 'none'</code>, and reject requests whose <code>Host</code> is not the bound address. Confirm PDF.js, its worker module, and the signature image still load under the Playwright end-to-end run.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-11 -->
+    <article class="finding low" id="ps-11">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-11</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-012</span>
+        </div>
+        <h3>Every page decodes and rasterises at mount, with no ceiling</h3>
+        <p class="where"><span>frontend/src/components/PdfDocument.vue:59</span> &middot; <span>frontend/src/components/PdfPage.vue:148</span></p>
+      </div>
+      <div class="finding-body">
+        <p><code>PdfDocument</code> renders <code>v-for="page in pageCount"</code>, and each <code>PdfPage</code> calls <code>getPage</code> on mount and rasterises to a canvas at up to twice the device pixel ratio. There is no virtualisation and no page-count ceiling.</p>
+        <p>For the short forms the spec targets this is fine and arguably preferable. At a few hundred pages it allocates a few hundred full-resolution canvases during mount, and nothing warns, degrades, or refuses.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Render lazily — but note the coupling: <code>isPlacementStateValid</code> needs a page size for every placement page, so any lazy scheme must still supply sizes for pages never rasterised, or Save silently stops working.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- PS-12 -->
+    <article class="finding low" id="ps-12">
+      <div class="finding-head">
+        <div class="tags">
+          <span class="tag-id">PS-12</span>
+          <span class="chip low">Low</span>
+          <span class="chip verified">&#9679; Reproduced</span>
+          <span class="tag-task">TASK-013</span>
+        </div>
+        <h3>An unrelated npm advisory can block a tagged release</h3>
+        <p class="where"><span>.github/workflows/release.yml</span> &middot; <span>.github/workflows/ci.yml</span></p>
+      </div>
+      <div class="finding-body">
+        <p>Both workflows run bare <code>npm audit</code>, which exits non-zero on an advisory of any severity anywhere in the transitive dev tree.</p>
+        <p>In the release workflow this sits ahead of the build, publish, and GitHub Release jobs. A newly published low-severity advisory in a build-time dependency fails a tagged release with no change to this codebase — and recovery then needs a new version and a new tag, because the release guide correctly forbids reusing a failed one.</p>
+        <div class="fix">
+          <span class="fix-label">Fix</span>
+          <p>Pass an explicit <code>--audit-level</code> in both workflows and record the threshold, plus the handling of a real breach, in <code>release_guide.md</code>.</p>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section>
+    <h2>Checked and found sound</h2>
+    <p class="section-note">Areas examined in detail that produced no finding. Recorded so the next review does not repeat the work.</p>
+    <div class="sound">
+      <div>
+        <h4>Atomic output commit</h4>
+        <p>Same-directory staging, <code>os.replace</code> under <code>--overwrite</code> and <code>os.link</code> without it, so a destination created by another process mid-signing is not clobbered. Temp file cleaned on every path.</p>
+      </div>
+      <div>
+        <h4>Session token handling</h4>
+        <p>256-bit <code>token_urlsafe</code>, <code>compare_digest</code> comparison, bootstrap redirect that strips the token from the address bar, HttpOnly + SameSite=Strict cookie, access log disabled.</p>
+      </div>
+      <div>
+        <h4>Coordinate conversion</h4>
+        <p>One module, one function. Displayed CropBox to PDF rect via <code>derotation_matrix</code>, honouring non-zero page-box origins. No duplicate transform logic in the stamping path.</p>
+      </div>
+      <div>
+        <h4>Aspect-ratio enforcement</h4>
+        <p>Physical rectangle ratio checked against PNG ratio within 5% on both sides of the wire, before stamping and in the browser. Hand-edited profiles are refused rather than distorted.</p>
+      </div>
+      <div>
+        <h4>Save-state machine</h4>
+        <p><code>active &rarr; saving &rarr; saved</code> under a lock, reverting to <code>active</code> on failure so a rejected save is retryable. <code>finish_save</code> runs as a background task, after the response is flushed.</p>
+      </div>
+      <div>
+        <h4>Dependency provenance</h4>
+        <p><code>httpx2</code> in the dev group reads like a typosquat; it is not. It is the Pydantic-maintained httpx successor, correctly pinned and hash-locked in <code>uv.lock</code>.</p>
+      </div>
+      <div>
+        <h4>Blocking work off the event loop</h4>
+        <p><code>POST /api/save</code> is a sync <code>def</code>, so Starlette runs the stamping and pyHanko signing in the threadpool rather than stalling the loop.</p>
+      </div>
+      <div>
+        <h4>Release workflow shape</h4>
+        <p>Tag/version equality enforced, PyPI via OIDC Trusted Publishing with no long-lived token, committed <code>web_dist</code> verified against a fresh build, wheel smoke-tested before publish.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Where to start</h2>
+    <p class="body">Take <strong>PS&#8209;01</strong> first and alone — it is small, it is the only finding that can hang an agent workflow indefinitely, and it changes the CLI contract, so it wants its own release note.</p>
+    <p class="body">Then <strong>PS&#8209;03</strong> and <strong>PS&#8209;04</strong> together: deciding what happens to <code>general.log_level</code> settles where L1's chained cause should surface, and doing them separately means doing the second one twice. <strong>PS&#8209;02</strong> is independent and self-contained. <strong>PS&#8209;05</strong> and <strong>PS&#8209;06</strong> are both frontend and both about telling the user what is wrong, so they pair naturally.</p>
+    <p class="body">The remaining six are genuine housekeeping and can ride along with whatever else touches those files — with one caveat: <strong>PS&#8209;11</strong> and <strong>PS&#8209;05</strong> touch the same validity rule, so whichever lands second should re-check the other's tests.</p>
+  </section>
+
+  <p class="colophon">
+    Reviewed against <code>master</code> at <code>cf961c0</code> with the working tree's uncommitted changes to <code>docs/pdf-sign-implementation-spec.md</code> and <code>backlog/tasks/task-001.13</code> in place. Findings marked <em>Reproduced</em> were confirmed by running the code or a probe against it; those marked <em>From source</em> are read from the code and not executed. Filed as Backlog tasks <code>TASK-002</code> through <code>TASK-013</code>, all <em>To Do</em>, labelled <code>code-review</code>.
+  </p>
+
+</div>

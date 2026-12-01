@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,9 +28,10 @@ const python = join(repository, ".venv", "bin", "python");
 const fixtureFactory = join(repository, "tests", "e2e", "create_review_fixture.py");
 const browserCapture = join(frontendDirectory, "e2e", "browser-capture.mjs");
 
-function createFixtureDirectory(): string {
+function createFixtureDirectory(batch = false): string {
     const directory = mkdtempSync(join(tmpdir(), "pdf-signoff-e2e-"));
-    const created = spawnSync(python, [fixtureFactory, directory], {
+    const args = [fixtureFactory, directory, ...(batch ? ["batch"] : [])];
+    const created = spawnSync(python, args, {
         cwd: repository,
         encoding: "utf8",
     });
@@ -38,33 +39,17 @@ function createFixtureDirectory(): string {
     return directory;
 }
 
-function startCli(directory: string, withProfile: boolean): {
-    capturePath: string;
+function runCli(directory: string, args: string[], env: NodeJS.ProcessEnv = {}): {
     child: ChildProcessWithoutNullStreams;
     completed: Promise<ProcessResult>;
-    output: string;
 } {
-    const capturePath = join(directory, "browser-url.txt");
-    const output = join(directory, "output.pdf");
-    const args = [
-        join(directory, "input.pdf"),
-        "--signature",
-        join(directory, "signature.png"),
-        "--output",
-        output,
-    ];
-    if (withProfile) {
-        args.push("--coords", join(directory, "profile.json"));
-    }
-    const browserCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(browserCapture)} %s`;
     const child = spawn(executable, args, {
         cwd: repository,
         env: {
             ...process.env,
-            BROWSER: browserCommand,
             HOME: join(directory, "home"),
-            PDF_SIGNOFF_BROWSER_CAPTURE: capturePath,
             XDG_CONFIG_HOME: join(directory, "xdg"),
+            ...env,
         },
         stdio: "pipe",
     });
@@ -80,7 +65,31 @@ function startCli(directory: string, withProfile: boolean): {
             resolveResult({ code, signal, stderr, stdout });
         });
     });
-    return { capturePath, child, completed, output };
+    return { child, completed };
+}
+
+function startCli(directory: string, withProfile: boolean) {
+    const capturePath = join(directory, "browser-url.txt");
+    const output = join(directory, "output.pdf");
+    const args = [
+        join(directory, "input.pdf"),
+        "--signature",
+        join(directory, "signature.png"),
+        "--output",
+        output,
+    ];
+    if (withProfile) {
+        args.push("--coords", join(directory, "profile.json"));
+    }
+    const browserCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(browserCapture)} %s`;
+    return {
+        capturePath,
+        output,
+        ...runCli(directory, args, {
+            BROWSER: browserCommand,
+            PDF_SIGNOFF_BROWSER_CAPTURE: capturePath,
+        }),
+    };
 }
 
 async function waitForReviewUrl(capturePath: string): Promise<string> {
@@ -248,6 +257,109 @@ test("an empty session has no download and keeps waiting after browser close", a
     } finally {
         if (process.child.exitCode === null) {
             process.child.kill("SIGKILL");
+            await process.completed;
+        }
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test("one private batch link supports Save, Skip, Save and shows a summary", async ({ page }) => {
+    const directory = createFixtureDirectory(true);
+    const manifest = join(directory, "manifest.json");
+    const ready = join(directory, "ready.json");
+    const resultPath = join(directory, "result.json");
+    writeFileSync(manifest, JSON.stringify({
+        version: 1,
+        items: [
+            { id: "a", display_name: "same.pdf", input: "input.pdf", output: "a-signed.pdf", profile_path: "profile.json" },
+            { id: "b", display_name: "same.pdf", input: "input-b.pdf", output: "b-signed.pdf", profile_path: "profile.json" },
+            { id: "c", display_name: "third.pdf", input: "input-c.pdf", output: "c-signed.pdf" },
+        ],
+    }));
+    const process = runCli(directory, [
+        "--batch", manifest,
+        "--result-file", resultPath,
+        "--signature", join(directory, "signature.png"),
+        "--session-info-file", ready,
+        "--open-browser", "false",
+    ]);
+    const saveButton = page.getByRole("button", { name: "Save & Next" });
+    const overlay = page.locator(".signature-overlay");
+    const pdfPage = page.locator(".pdf-page");
+    const submitted = new Map<string, Placement[]>();
+    page.on("request", (request) => {
+        if (request.url().endsWith("/api/save")) {
+            const { itemId, placements } = request.postDataJSON() as { itemId: string; placements: Placement[] };
+            submitted.set(itemId, placements);
+        }
+    });
+
+    try {
+        await expect.poll(() => existsSync(ready)).toBe(true);
+        const { url } = JSON.parse(readFileSync(ready, "utf8")) as { url: string };
+        await page.goto(url);
+        const reviewUrl = page.url();
+        await expect(page.locator(".batch-progress")).toHaveText("1 of 3");
+        await expect(page.locator(".document-name")).toHaveText("same.pdf");
+        await expect(overlay).toHaveCount(1);
+        const box = await overlay.boundingBox();
+        expect(box).not.toBeNull();
+        await page.mouse.move(box!.x + 20, box!.y + 10);
+        await page.mouse.down();
+        await page.mouse.move(box!.x + 100, box!.y + 65);
+        await page.mouse.up();
+        await saveButton.dblclick();
+
+        await expect(page.locator(".batch-progress")).toHaveText("2 of 3");
+        expect(existsSync(join(directory, "a-signed.pdf"))).toBe(true);
+        await page.reload();
+        await expect(page.locator(".batch-progress")).toHaveText("2 of 3");
+        await expect(page.locator(".document-name")).toHaveText("same.pdf");
+        await expect(overlay).toHaveCount(0);
+        await expect(page.getByText("Invalid placement profile. Place the signature manually.")).toBeVisible();
+        await page.getByRole("button", { name: "Skip" }).click();
+
+        await expect(page.locator(".batch-progress")).toHaveText("3 of 3");
+        await expect(page.locator(".document-name")).toHaveText("third.pdf");
+        await expect(pdfPage).toBeVisible();
+        await expect(overlay).toHaveCount(0);
+        await expect(saveButton).toBeDisabled();
+        await page.getByRole("button", { name: "Place signature" }).click();
+        await pdfPage.click({ position: { x: 200, y: 270 } });
+        await saveButton.click();
+
+        await expect(page.getByRole("heading", { name: "Batch review complete" })).toBeVisible();
+        await expect(page.getByRole("listitem")).toHaveText([
+            "same.pdf — Saved", "same.pdf — Skipped", "third.pdf — Saved",
+        ]);
+        await expect(saveButton).toHaveCount(0);
+        expect(page.url()).toBe(reviewUrl);
+        const processResult = await process.completed;
+        expect(processResult.code).toBe(0);
+        expect(processResult.stdout).toBe("");
+        expect(processResult.stderr).not.toContain(new URL(url).searchParams.get("token")!);
+        expect(existsSync(ready)).toBe(false);
+        expect(existsSync(join(directory, "b-signed.pdf"))).toBe(false);
+
+        const result = JSON.parse(readFileSync(resultPath, "utf8"));
+        expect(result.version).toBe(1);
+        expect(result.items.b).toEqual({ status: "skipped" });
+        expect(result.items.a.profile.placements[0].x).toBeGreaterThan(0.15);
+        for (const id of ["a", "c"]) {
+            const output = result.items[id];
+            expect(output.status).toBe("saved");
+            expect(output.profile.placements).toEqual(submitted.get(id));
+            const inspection = spawnSync(
+                python,
+                ["-c", "import pymupdf,sys; d=pymupdf.open(sys.argv[1]); print(len(d[0].get_images())); d.close()", output.output],
+                { encoding: "utf8" },
+            );
+            expect(inspection.status, inspection.stderr).toBe(0);
+            expect(inspection.stdout.trim()).toBe("1");
+        }
+    } finally {
+        if (process.child.exitCode === null) {
+            process.child.kill("SIGINT");
             await process.completed;
         }
         rmSync(directory, { recursive: true, force: true });

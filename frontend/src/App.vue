@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
-import { getSession, getSignatureAspect, savePlacements } from "./api";
+import {
+    decideBatchItem,
+    getSession,
+    getSignatureAspect,
+    ReviewRequestError,
+    savePlacements,
+    type BatchView,
+} from "./api";
 import PdfDocument from "./components/PdfDocument.vue";
 import SignatureContextMenu from "./components/SignatureContextMenu.vue";
 import {
@@ -17,6 +24,7 @@ import {
     serializedPlacements,
     type NormalizedPoint,
     type PageSize,
+    type Placement,
     type PlacementState,
 } from "./placement";
 
@@ -38,12 +46,29 @@ const saving = ref(false);
 const saved = ref(false);
 const errorMessage = ref("");
 const contextMenu = ref<ContextMenuState | null>(null);
+const batch = ref<BatchView | null>(null);
+const batchStopped = ref(false);
+const batchRenderFailed = ref(false);
+const batchItem = computed(() => batch.value?.item ?? null);
+const documentUrl = computed(() =>
+    batchItem.value === null
+        ? undefined
+        : `/api/document?${new URLSearchParams({ item_id: batchItem.value.id })}`,
+);
+const statusLabels = {
+    saved: "Saved",
+    skipped: "Skipped",
+    failed: "Failed",
+    not_reviewed: "Not reviewed",
+};
 
 const canSave = computed(
     () =>
         ready.value &&
         !saving.value &&
         !saved.value &&
+        !batchStopped.value &&
+        !batchRenderFailed.value &&
         isPlacementStateValid(
             state.value,
             pageCount.value,
@@ -77,11 +102,12 @@ const saveDisabledReason = computed(() => {
     return canSave.value ? "" : "Correct or remove invalid signatures to enable Save.";
 });
 
-function reportSessionError(_error: unknown): void {
+function reportSessionError(): void {
     errorMessage.value = "Unable to load the review session.";
 }
 
 function reportDocumentError(source: "document" | "page", _error: unknown): void {
+    batchRenderFailed.value = batch.value !== null;
     errorMessage.value =
         source === "document"
             ? "Unable to load the PDF document."
@@ -146,6 +172,9 @@ function removeFromContextMenu(): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+    if (batch.value !== null && saving.value) {
+        return;
+    }
     if (event.key === "Escape") {
         contextMenu.value = null;
         placeMode.value = false;
@@ -159,8 +188,78 @@ function onKeyDown(event: KeyboardEvent): void {
     }
 }
 
-async function save(): Promise<void> {
+function preventRepeatedAction(event: KeyboardEvent): void {
+    if (batch.value !== null && event.repeat && event.key === "Enter") {
+        event.preventDefault();
+    }
+}
+
+function applyBatchView(view: BatchView): void {
+    batch.value = view;
+    const item = view.item;
+    documentName.value = item?.documentName ?? "";
+    document.title = item === null
+        ? "Batch summary - PDF signoff"
+        : `${item.documentName} - PDF signoff`;
+    pageCount.value = item?.pageCount ?? 0;
+    placementWidth.value = view.defaultSignatureWidth;
+    state.value = initializePlacements(item?.initialPlacements ?? []);
+    pageSizes.value = new Map();
+    placeMode.value = false;
+    contextMenu.value = null;
+    batchRenderFailed.value = false;
+    errorMessage.value = "";
+    ready.value = item !== null && item.error === null && imageAspect.value > 0;
+    if (item !== null && item.error === null && !ready.value) {
+        errorMessage.value = "Unable to load the signature image.";
+    }
+    window.scrollTo(0, 0);
+}
+
+async function batchAction(event: MouseEvent, placements?: Placement[]): Promise<void> {
+    const item = batchItem.value;
+    if (item === null || saving.value || batchStopped.value || event.detail > 1) {
+        return;
+    }
+    saving.value = true;
+    errorMessage.value = "";
+    try {
+        applyBatchView(await decideBatchItem(item.id, placements));
+    } catch (error) {
+        if (error instanceof ReviewRequestError && error.status === 422) {
+            errorMessage.value = "Save failed. Check the placements and try again.";
+        } else if (error instanceof ReviewRequestError && error.status === 500) {
+            batchStopped.value = true;
+            errorMessage.value = "Batch stopped. Check the batch result before proceeding.";
+        } else {
+            // A stale tab or a lost response must reacquire the server's item
+            // before it can perform another action.
+            try {
+                const session = await getSession();
+                if (session.mode !== "batch") {
+                    throw new Error("Batch session unavailable");
+                }
+                if (session.item?.id !== item.id || session.item?.error) {
+                    applyBatchView(session);
+                } else {
+                    errorMessage.value = "The action was not confirmed. Try again.";
+                }
+            } catch {
+                batchStopped.value = true;
+                errorMessage.value = "The action was not confirmed. Reload to check the review session.";
+            }
+        }
+    } finally {
+        saving.value = false;
+    }
+}
+
+async function save(event: MouseEvent): Promise<void> {
     if (!canSave.value) {
+        return;
+    }
+    if (batch.value !== null) {
+        await batchAction(event, serializedPlacements(state.value));
         return;
     }
     saving.value = true;
@@ -182,17 +281,25 @@ onMounted(async () => {
     try {
         const [session, aspect] = await Promise.all([
             getSession(),
-            getSignatureAspect(),
+            getSignatureAspect().catch(() => 0),
         ]);
+        imageAspect.value = aspect;
+        if (session.mode === "batch") {
+            applyBatchView(session);
+            return;
+        }
+        if (aspect === 0) {
+            reportSessionError();
+            return;
+        }
         pageCount.value = session.pageCount;
         documentName.value = session.documentName;
         document.title = `${session.documentName} - PDF signoff`;
         placementWidth.value = session.defaultSignatureWidth;
-        imageAspect.value = aspect;
         state.value = initializePlacements(session.initialPlacements);
         ready.value = true;
-    } catch (error) {
-        reportSessionError(error);
+    } catch {
+        reportSessionError();
     }
 });
 
@@ -203,58 +310,96 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="app-shell">
-        <header class="toolbar" aria-label="Document actions">
-            <button
-                type="button"
-                class="place-button"
-                :class="{ active: placeMode }"
-                :disabled="!ready || saving || saved"
-                :aria-pressed="placeMode"
-                @click="placeMode = !placeMode"
-            >
-                Place signature
-            </button>
-            <div class="toolbar-details">
-                <p class="document-name" :title="documentName">{{ documentName }}</p>
-                <p class="status" aria-live="polite">
-                    <span v-if="errorMessage" class="error">{{ errorMessage }}</span>
-                    <span v-else-if="saved" class="saved">Saved</span>
-                    <span v-else-if="saving">Saving</span>
-                    <span v-else-if="saveDisabledReason" class="error">{{ saveDisabledReason }}</span>
-                    <span v-else-if="placeMode">Click a page to place</span>
-                </p>
-            </div>
-            <button type="button" class="save-button" :disabled="!canSave" @click="save">
-                Save
-            </button>
-        </header>
-
-        <PdfDocument
-            v-if="ready"
-            :image-aspect="imageAspect"
-            :page-count="pageCount"
-            :place-mode="placeMode"
-            :placement-width="placementWidth"
-            :placements="state.placements"
-            :selected-id="state.selectedId"
-            @context="openContextMenu"
-            @error="reportDocumentError"
-            @move="onMove"
-            @page-click="onPageClick"
-            @page-ready="onPageReady"
-            @resize="onResize"
-            @select="onSelect"
-        />
-        <main v-else class="document">
-            <div class="loading-page" aria-label="Loading review session" />
+        <main v-if="batch?.summary" class="batch-summary">
+            <h1>Batch review complete</h1>
+            <ol>
+                <li v-for="item in batch.summary" :key="item.id">
+                    {{ item.documentName }} — <strong>{{ statusLabels[item.status] }}</strong>
+                    <span v-if="item.reason">: {{ item.reason }}</span>
+                </li>
+            </ol>
         </main>
+        <template v-else>
+            <header class="toolbar" :class="{ 'batch-toolbar': batch }" aria-label="Document actions">
+                <button
+                    type="button"
+                    class="place-button"
+                    :class="{ active: placeMode }"
+                    :disabled="!ready || saving || saved || batchStopped"
+                    :aria-pressed="placeMode"
+                    @click="placeMode = !placeMode"
+                >
+                    Place signature
+                </button>
+                <div class="toolbar-details">
+                    <p class="document-name" :title="documentName">{{ documentName }}</p>
+                    <p v-if="batchItem" class="batch-progress">
+                        {{ batchItem.position }} of {{ batch?.total }}
+                    </p>
+                    <p class="status" aria-live="polite">
+                        <span v-if="errorMessage" class="error">{{ errorMessage }}</span>
+                        <span v-else-if="saved" class="saved">Saved</span>
+                        <span v-else-if="saving">Saving</span>
+                        <span v-else-if="!batchItem?.error && saveDisabledReason" class="error">
+                            {{ saveDisabledReason }}
+                        </span>
+                        <span v-else-if="placeMode">Click a page to place</span>
+                    </p>
+                </div>
+                <div class="review-actions" :key="batchItem?.id" @keydown="preventRepeatedAction">
+                    <button
+                        v-if="batchItem"
+                        type="button"
+                        :disabled="saving || batchStopped"
+                        @click="batchAction($event)"
+                    >
+                        {{ batchItem.error ? "Continue" : "Skip" }}
+                    </button>
+                    <button
+                        v-if="!batchItem?.error"
+                        type="button"
+                        class="save-button"
+                        :disabled="!canSave"
+                        @click="save"
+                    >
+                        {{ batch ? "Save & Next" : "Save" }}
+                    </button>
+                </div>
+            </header>
 
-        <SignatureContextMenu
-            v-if="contextMenu"
-            :x="contextMenu.x"
-            :y="contextMenu.y"
-            @close="contextMenu = null"
-            @remove="removeFromContextMenu"
-        />
+            <p v-if="batchItem?.error || batchItem?.notice" class="batch-message" role="status">
+                {{ batchItem.error ?? batchItem.notice }}
+            </p>
+            <PdfDocument
+                v-if="ready"
+                :key="batchItem?.id"
+                :inert="batch !== null && saving"
+                :document-url="documentUrl"
+                :image-aspect="imageAspect"
+                :page-count="pageCount"
+                :place-mode="placeMode"
+                :placement-width="placementWidth"
+                :placements="state.placements"
+                :selected-id="state.selectedId"
+                @context="openContextMenu"
+                @error="reportDocumentError"
+                @move="onMove"
+                @page-click="onPageClick"
+                @page-ready="onPageReady"
+                @resize="onResize"
+                @select="onSelect"
+            />
+            <main v-else-if="!batch || (!batchItem?.error && !errorMessage)" class="document">
+                <div class="loading-page" aria-label="Loading review session" />
+            </main>
+
+            <SignatureContextMenu
+                v-if="contextMenu"
+                :x="contextMenu.x"
+                :y="contextMenu.y"
+                @close="contextMenu = null"
+                @remove="removeFromContextMenu"
+            />
+        </template>
     </div>
 </template>

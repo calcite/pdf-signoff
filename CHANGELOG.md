@@ -1,5 +1,14 @@
 # History
 
+## 0.3.0 (2026-12-01)
+
+* Add L0 batch review: review multiple PDFs through one private link, save or
+  skip each document individually, and see a summary at the end.
+* Add versioned JSON manifests and result files. Results track every item
+  and preserve the output and final placement profile of each completed
+  save, including after an interrupted review.
+* Preserve the single-file CLI and its stdout placement-profile format.
+
 ## 0.2.1 (2026-10-25)
 
 * Unblock the frontend release audit by updating Vite to `7.3.7`, Vitest to

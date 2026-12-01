@@ -80,6 +80,38 @@ button:disabled {
     text-align: center;
 }
 
+.batch-toolbar {
+    grid-template-columns: minmax(9rem, auto) minmax(0, 1fr) auto;
+}
+
+.review-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+.toolbar:not(.batch-toolbar) .save-button {
+    width: 100%;
+}
+
+.batch-progress {
+    margin: 0.3rem 0 0;
+    font-weight: 650;
+}
+
+.batch-message,
+.batch-summary {
+    width: min(860px, calc(100% - 1.5rem));
+    margin: 1.25rem auto 0;
+    padding: 1rem 1.25rem;
+    background: #f5f1e8;
+    overflow-wrap: anywhere;
+}
+
+.batch-summary li + li {
+    margin-top: 0.5rem;
+}
+
 .document-name {
     overflow: hidden;
     margin: 0;
@@ -278,6 +310,14 @@ button:disabled {
     .toolbar-details {
         grid-column: 1 / -1;
         grid-row: 1;
+    }
+
+    .batch-toolbar {
+        grid-template-columns: 1fr;
+    }
+
+    .batch-toolbar .review-actions button {
+        flex: 1;
     }
 
     .status {

@@ -17,6 +17,13 @@ with pymupdf.open() as document:
     page.insert_text((50, 60), "Approval form for browser review")
     document.save(input_pdf)
 
+if sys.argv[2:] == ["batch"]:
+    for item, width in [("b", 450), ("c", 750)]:
+        with pymupdf.open() as document:
+            page = document.new_page(width=width, height=800)
+            page.insert_text((50, 60), f"Batch review attachment {item}")
+            document.save(directory / f"input-{item}.pdf")
+
 pixels = bytes((17, 62, 145, 255)) * (120 * 30)
 signature.write_bytes(
     pymupdf.Pixmap(pymupdf.csRGB, 120, 30, pixels, True).tobytes("png")

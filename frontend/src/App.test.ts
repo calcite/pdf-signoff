@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, nextTick, type App as VueApp } from "vue
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
+    decideBatchItem: vi.fn(),
     getSession: vi.fn(),
     getSignatureAspect: vi.fn(),
     savePlacements: vi.fn(),
@@ -90,8 +91,8 @@ function element(selector: string): HTMLElement {
     return found;
 }
 
-async function click(selector: string): Promise<void> {
-    element(selector).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+async function click(selector: string, detail = 1): Promise<void> {
+    element(selector).dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
     await flush();
 }
 
@@ -117,6 +118,40 @@ afterEach(() => {
 });
 
 describe("review interface contract", () => {
+    it("does not apply the second click of a batch Save to the next item", async () => {
+        const placement = { page: 1, x: 0.1, y: 0.2, width: 0.4, height: 0.075 };
+        const first = {
+            mode: "batch",
+            total: 2,
+            defaultSignatureWidth: 0.4,
+            item: {
+                id: "a",
+                position: 1,
+                documentName: "same.pdf",
+                pageCount: 1,
+                initialPlacements: [placement],
+                notice: null,
+                error: null,
+            },
+            summary: null,
+        };
+        api.getSession.mockResolvedValue(first);
+        api.decideBatchItem.mockResolvedValue({
+            ...first,
+            item: { ...first.item, id: "b", position: 2 },
+        });
+        await mountApp();
+        await click('[data-testid="page-ready"]');
+        await click(".save-button");
+        expect(api.decideBatchItem).toHaveBeenCalledWith("a", [placement]);
+        expect(element(".batch-progress").textContent?.trim()).toBe("2 of 2");
+        await click('[data-testid="page-ready"]');
+        expect(element(".save-button")).toHaveProperty("disabled", false);
+
+        await click(".save-button", 2);
+        expect(api.decideBatchItem).toHaveBeenCalledTimes(1);
+    });
+
     it("uses a one-shot placement mode and sends only the normalized placements", async () => {
         api.getSession.mockResolvedValue({
             pageCount: 1,

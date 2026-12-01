@@ -12,14 +12,15 @@ import PdfPage from "./PdfPage.vue";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+    documentUrl?: string;
     imageAspect: number;
     pageCount: number;
     placeMode: boolean;
     placementWidth: number;
     placements: EditablePlacement[];
     selectedId: number | null;
-}>();
+}>(), { documentUrl: "/api/document" });
 
 const emit = defineEmits<{
     context: [id: number, clientX: number, clientY: number];
@@ -33,7 +34,7 @@ const emit = defineEmits<{
 
 const pdf = shallowRef<PDFDocumentProxy | null>(null);
 const pageSizes = ref(new Map<number, PageSize>());
-const loadingTask = getDocument({ url: "/api/document", withCredentials: true });
+const loadingTask = getDocument({ url: props.documentUrl, withCredentials: true });
 
 async function loadPageSizes(document: PDFDocumentProxy): Promise<void> {
     for (let page = 1; page <= props.pageCount; page += 1) {

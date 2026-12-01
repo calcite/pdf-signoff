@@ -5,9 +5,10 @@ signature PNG on one or more PDF pages. It can either open a minimal browser UI
 for human review or apply a previously saved placement profile unattended. An
 optional L1 stage adds an invisible PDF digital signature for tamper evidence.
 
-The CLI is the product API. Every successful signing invocation writes a
-separate PDF and emits exactly one reusable placement-profile JSON object on
-stdout. Status, warnings, and errors are written to stderr.
+The CLI is the product API. Single-file signing writes a separate PDF and
+emits one reusable placement profile on stdout. Batch review writes one
+separate PDF per Save and records placement profiles in a result file.
+Status, warnings, and errors are written to stderr.
 
 PDF Signoff is pre-alpha software. Review its output before relying on it.
 
@@ -38,9 +39,9 @@ uv run pdf-signoff --help
 
 ## Review Mode
 
-Review is the default mode. By default it starts a protected one-shot web server
-on a loopback address, opens the review page in the default browser, and waits until
-Save is selected:
+Review is the default mode. For a single PDF, it starts a protected one-shot web
+server on a loopback address, opens the review page in the default browser, and
+waits until Save is selected:
 
 ```console
 pdf-signoff report.pdf --signature signature.png > report-placement.json
@@ -112,8 +113,8 @@ should also watch process exit and send SIGINT for graceful cancellation.
 Termination by SIGTERM or SIGKILL can leave a stale file; remove that stale file
 before starting another session at the same path.
 
-Stdout remains exclusively the final placement profile, and the token is not
-written to routine logs. Python integrations can instead construct
+Single-file stdout remains exclusively the final placement profile, and the
+token is not written to routine logs. Python integrations can instead construct
 `ReviewServer(app, host="0.0.0.0", port=8000,
 public_url="http://127.0.0.1:8080")` and read `server.url` after startup.
 
@@ -123,6 +124,72 @@ allowlist use the listening IP and selected port, substituting `127.0.0.1` or
 `::1` for a wildcard listener. A different published port or browser hostname
 requires an explicit `public_url`. Native IPv6 listener addresses are supported.
 Architectural context: [ADR 0001](docs/adr/0001-host-local-container-review-sessions.md).
+
+## Batch Review
+
+Use one review tab for an ordered set of PDFs. Each **Save & Next** commits
+that PDF and its edited placement profile. **Skip** produces no output.
+If a document cannot be signed, the reviewer sees why and can **Continue**.
+An invalid optional profile starts with empty placements and a notice.
+Reload returns to the current item; closing the tab leaves the CLI waiting.
+The final action shows a summary and ends the session. Ctrl+C cancels the
+remaining items and leaves any completed saves intact.
+
+```console
+pdf-signoff --batch manifest.json --signature signature.png \
+  --level l0 --result-file results.json
+```
+
+The version-1 manifest uses array order. Item paths are relative to the
+manifest's directory unless absolute. IDs are unique, 1–128 characters drawn
+from `A–Z`, `a–z`, `0–9`, `.`, `_`, and `-`. `display_name` can repeat. Each
+item needs an explicit, distinct output path; `profile_path` may be omitted.
+Keep staged inputs and the shared PNG unchanged throughout review. Output
+directories must already exist.
+
+```json
+{
+  "version": 1,
+  "items": [
+    {"id": "a", "display_name": "form.pdf", "input": "a/form.pdf",
+     "output": "a/signed.pdf", "profile_path": "templates/form.json"},
+    {"id": "b", "display_name": "form.pdf", "input": "b/form.pdf",
+     "output": "b/signed.pdf"}
+  ]
+}
+```
+
+Batch review is L0 only and disallows `--auto`, `--overwrite`, and
+`--allow-signed-input`. If the configured default is L1, specify `--level l0`
+explicitly. A completed queue exits zero even if some items were skipped or
+failed. Interrupted or failed sessions exit nonzero. Batch stdout is empty.
+
+### Batch results for calling applications
+
+Use `--open-browser false --session-info-file ready.json` for the same private
+readiness link as single-file review. Track process exit separately. The
+`--result-file` destination must be new, must have an existing parent directory,
+and must be different from the readiness file and every manifest input, profile,
+and output. The result remains after exit and uses POSIX mode `0600`.
+
+The result is a JSON object with `version: 1` and an `items` object keyed by
+manifest ID. Entries have a `status` of `saved`, `skipped`, `failed`, or
+`not_reviewed`. Saved entries include `output` (an absolute path in the CLI's
+filesystem), `output_sha256` (lowercase hexadecimal), and `profile` (the final
+version-1 placement profile). Failed entries include `reason`. Use the
+manifest for item order and display names.
+
+An interrupted result can also contain `pending_save: {"id": ..., "result": ...}`.
+The nested `result` has the saved-entry shape, but represents a candidate:
+only count it as saved if that ID is still `not_reviewed` and its regular
+output file matches `output_sha256`. Otherwise its status remains
+`not_reviewed`. A staged `.tmp` file is never an output. Python callers can use
+`pdf_signoff.batch.read_batch_result(path)` after CLI exit to reconcile this
+checkpoint, and `pdf_signoff.batch.saved_output_matches(entry)` to verify saved
+outputs before distributing them or retaining their profiles.
+When using Docker, make the shared output paths visible at the same paths to the
+caller or map and verify them against that run's staging paths.
+Architectural context: [ADR 0002](docs/adr/0002-batch-review-and-result-checkpoints.md).
 
 ## Automatic Mode
 
@@ -399,7 +466,7 @@ remains valid.
 
 ## Local Review Security
 
-Review mode is a host-local one-shot session, including when run in a container:
+Review mode uses a protected host-local session, including when run in a container:
 
 - The listener defaults to `127.0.0.1` on an operating-system-selected port.
   Docker can use a wildcard container listener with its port published to host
@@ -409,11 +476,13 @@ Review mode is a host-local one-shot session, including when run in a container:
   from the address; bearer authentication is also supported by the backend.
 - API requests without the active credential and unrelated browser origins are
   rejected. No permissive CORS policy is enabled.
-- The server exposes only the invocation-selected PDF and PNG, path-free session
-  metadata, fixed frontend assets, and a placement-only save operation. It has
-  no generic file API or directory listing.
+- The server exposes only the current PDF and shared PNG, path-free session
+  metadata, fixed frontend assets, and narrowly scoped Save and batch Skip
+  operations. Batch PDF requests and actions require the current item ID.
+  There is no generic file API or directory listing.
 - Access logging is disabled to avoid routinely logging token-bearing URLs, and
-  the session is invalidated after its one successful save or server shutdown.
+  the session is invalidated after the single-file Save, batch summary response,
+  or server shutdown.
 
 The server uses plain HTTP on loopback, so its session cookie is intentionally
 not marked `Secure`. The security boundary assumes the CLI, browser, operating

@@ -7,12 +7,16 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TextIO
+from typing import Any, Literal, TextIO, cast
+from urllib.parse import urlsplit
 
 import click
+from fastapi import FastAPI
 from onacol import ConfigManager, OnacolException  # type: ignore[import-untyped]
 from pydantic import ValidationError
 
+from pdf_signoff.batch import load_batch_manifest
+from pdf_signoff.batch_review import BatchReviewSession, create_batch_review_app
 from pdf_signoff.config import (
     DEFAULT_CONFIG_FILE,
     CliConfigArgumentError,
@@ -57,6 +61,11 @@ MODES
   --coords alone still uses review mode, where placements are editable.
 
 \b
+  --batch MANIFEST --result-file PATH reviews multiple PDFs in a single tab.
+  Batch is L0 only, requires a deliberate Save per PDF, and writes versioned
+  checkpoints to PATH instead of emitting a profile on stdout.
+
+\b
 OUTPUTS AND PROCESS CONTRACT
   The input is never modified. Without --output, the configured suffix is
   inserted before the final extension (report.v2.pdf -> report.v2_signed.pdf).
@@ -71,6 +80,7 @@ OUTPUTS AND PROCESS CONTRACT
 
 \b
   Failure returns nonzero, leaves stdout empty, and commits no partial output.
+  In batch mode, earlier committed PDFs remain after cancellation or failure.
 
 \b
 PLACEMENT PROFILES
@@ -122,7 +132,8 @@ CONFIGURATION
   With Docker, publish to host loopback and set --public-url to the published
   origin. --session-info-file atomically creates {"version":1,"url":"..."} after
   startup, refuses existing files, and removes it on exit. Its parent must exist.
-  The file contains the secret review link; stdout remains the final profile.
+  The file contains the secret review link; single-file stdout remains the
+  final profile.
 
 \b
 EXAMPLES
@@ -202,7 +213,17 @@ def _write_config_template(
 )
 @click.argument(
     "input_pdf",
+    required=False,
+)
+@click.option(
+    "--batch",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Review a version-1 JSON manifest of PDFs in one tab.",
+)
+@click.option(
+    "--result-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Private JSON checkpoint destination (required with --batch).",
 )
 @click.option(
     "--signature",
@@ -265,7 +286,9 @@ def _write_config_template(
 @click.pass_context
 def main(
     ctx: click.Context,
-    input_pdf: Path,
+    input_pdf: str | None,
+    batch: Path | None,
+    result_file: Path | None,
     signature: Path,
     coords: Path | None,
     output: Path | None,
@@ -275,16 +298,66 @@ def main(
     overwrite: bool,
     allow_signed_input: bool,
     config: Path | None,
-) -> Invocation:
+) -> Invocation | None:
     """Validate a PDF signing invocation and run visual or integrity signing."""
+    config_args = ctx.args
+    if batch is not None:
+        # With no positional PDF, Click puts the first forwarded Onacol option
+        # in the optional positional slot.
+        if input_pdf is not None and input_pdf.startswith("--"):
+            config_args = [input_pdf, *config_args]
+            input_pdf = None
+        if automatic or any(value is not None for value in (input_pdf, coords, output)):
+            raise click.UsageError(
+                "--batch replaces INPUT_PDF, --auto, --coords and --output."
+            )
+        if overwrite or allow_signed_input:
+            raise click.UsageError(
+                "--batch does not allow overwrites or signed inputs."
+            )
+        if result_file is None:
+            raise click.UsageError("--batch requires --result-file.")
+    elif result_file is not None:
+        raise click.UsageError("--result-file requires --batch.")
+    elif input_pdf is None:
+        raise click.UsageError("Missing argument 'INPUT_PDF'.")
+
     try:
-        config_manager = load_config(config, ctx.args)
+        config_manager = load_config(config, config_args)
     except CliConfigArgumentError as exc:
         raise click.UsageError(str(exc)) from exc
     except (OnacolException, OSError) as exc:
         raise click.ClickException(f"Configuration validation failed: {exc}") from exc
 
     with _configured_logging(config_manager.config["general"]["log_level"]):
+        if batch is not None:
+            assert result_file is not None
+            if (level or config_manager.config["default_level"]) != "l0":
+                raise click.UsageError(
+                    "--batch supports only L0 review; use --level l0."
+                )
+            try:
+                _run_batch_review(batch, signature, result_file, config_manager.config)
+            except (
+                InputInspectionError,
+                ReviewError,
+                OSError,
+                RuntimeError,
+                ValueError,
+            ) as exc:
+                raise click.ClickException(str(exc)) from exc
+            return None
+
+        assert input_pdf is not None
+        input_param = next(
+            param for param in ctx.command.params if param.name == "input_pdf"
+        )
+        input_path = cast(
+            Path,
+            click.Path(exists=True, dir_okay=False, path_type=Path).convert(
+                input_pdf, input_param, ctx
+            ),
+        )
         if review and automatic:
             raise click.UsageError("--review and --auto are mutually exclusive.")
         if automatic and coords is None:
@@ -294,7 +367,7 @@ def main(
 
         try:
             resolved_output = resolve_output_path(
-                input_pdf,
+                input_path,
                 explicit_output=output,
                 output_suffix=config_manager.config["output_suffix"],
                 overwrite=overwrite,
@@ -303,7 +376,7 @@ def main(
             raise click.ClickException(str(exc)) from exc
 
         invocation = Invocation(
-            input_pdf=input_pdf,
+            input_pdf=input_path,
             signature=signature,
             coords=coords,
             output=resolved_output,
@@ -378,10 +451,7 @@ def _run_review_l0(
     l1_signer: L1Signer | None = None,
 ) -> PlacementProfile:
     """Run one protected browser session and wait for its completed response."""
-    info_file = invocation.config["session_info_file"]
-    info_path = (
-        Path(os.path.expandvars(os.path.expanduser(info_file))) if info_file else None
-    )
+    info_path = _session_info_path(invocation.config)
     if info_path is not None and info_path.resolve() == invocation.output.resolve():
         raise ReviewError("Session-info file and output PDF must be different paths.")
     input_profile = (
@@ -400,22 +470,77 @@ def _run_review_l0(
         pdf=pdf,
     )
     app = create_review_app(session, frontend_directory=PACKAGED_FRONTEND)
-    server = ReviewServer(
-        app,
-        host=invocation.config["host"],
-        port=invocation.config["port"],
-        public_url=invocation.config["public_url"],
-        log_level=invocation.config["general"]["log_level"],
-    )
 
     try:
-        with server, publish_session_info(info_path, server.url):
-            if invocation.config["open_browser"]:
+        with _serve_review(app, invocation.config, info_path):
+            final_profile = session.wait_for_result()
+    except KeyboardInterrupt:
+        LOGGER.info("Review interrupted; no profile was emitted.")
+        raise
+
+    if final_profile is None:
+        raise ReviewError("Review session ended without saving.")
+    return final_profile
+
+
+def _session_info_path(config: Mapping[str, Any]) -> Path | None:
+    info_file = config["session_info_file"]
+    if not info_file:
+        return None
+    return Path(os.path.expandvars(os.path.expanduser(info_file)))
+
+
+def _run_batch_review(
+    manifest_path: Path, signature: Path, result_path: Path, config: Mapping[str, Any]
+) -> None:
+    info_path = _session_info_path(config)
+    if not manifest_path.is_file():
+        raise ReviewError("Batch manifest must be a regular file.")
+    manifest = load_batch_manifest(
+        manifest_path,
+        signature=signature,
+        result_path=result_path,
+        session_info_path=info_path,
+    )
+    session = BatchReviewSession(
+        manifest,
+        signature_png=signature,
+        result_path=result_path,
+        default_signature_width=config["default_signature_width"],
+    )
+    app = create_batch_review_app(session, frontend_directory=PACKAGED_FRONTEND)
+    try:
+        with _serve_review(app, config, info_path):
+            session.wait_for_result()
+    except KeyboardInterrupt:
+        LOGGER.info("Batch review interrupted; check the result file for dispositions.")
+        raise
+
+
+@contextmanager
+def _serve_review(
+    app: FastAPI, config: Mapping[str, Any], info_path: Path | None
+) -> Iterator[None]:
+    server = ReviewServer(
+        app,
+        host=config["host"],
+        port=config["port"],
+        public_url=config["public_url"],
+        log_level=config["general"]["log_level"],
+    )
+    with server:
+        url = server.url
+        with publish_session_info(info_path, url):
+            if config["open_browser"]:
                 try:
-                    opened = webbrowser.open(server.url)
+                    opened = webbrowser.open(url)
                 except webbrowser.Error as exc:
+                    detail = str(exc)
+                    token = urlsplit(url).query.removeprefix("token=")
+                    if token:
+                        detail = detail.replace(token, "[private token]")
                     raise ReviewError(
-                        f"Could not open the review browser: {exc}"
+                        f"Could not open the review browser: {detail}"
                     ) from exc
                 if opened:
                     LOGGER.info(
@@ -428,14 +553,7 @@ def _run_review_l0(
                     )
             else:
                 LOGGER.info("Review session started; browser opening is disabled.")
-            final_profile = session.wait_for_result()
-    except KeyboardInterrupt:
-        LOGGER.info("Review interrupted; no profile was emitted.")
-        raise
-
-    if final_profile is None:
-        raise ReviewError("Review session ended without saving.")
-    return final_profile
+            yield
 
 
 def _run_automatic_l0(

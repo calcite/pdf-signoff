@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 import secrets
 import socket
+from collections.abc import Callable, Sequence
+from functools import partial
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
-from typing import Literal
+from typing import Literal, Protocol
 from urllib.parse import quote, urlsplit
 
 import uvicorn
@@ -117,7 +119,67 @@ class SessionInactiveError(RuntimeError):
     """The one-shot review session no longer accepts operations."""
 
 
-class ReviewSession:
+class ReviewAccess(Protocol):
+    """Interface used by the protected app and server lifecycle."""
+
+    @property
+    def token(self) -> str: ...
+
+    @property
+    def is_active(self) -> bool: ...
+
+    def matches_token(self, candidate: str | None) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+class ReviewCredential:
+    def __init__(self) -> None:
+        self._token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
+
+    @property
+    def token(self) -> str:
+        """Return the secret used only to bootstrap the local browser session."""
+        return self._token
+
+    def matches_token(self, candidate: str | None) -> bool:
+        """Compare an untrusted credential without ordinary string timing leakage."""
+        return candidate is not None and secrets.compare_digest(candidate, self._token)
+
+
+def sign_review_pdf(
+    *,
+    input_pdf: Path,
+    output_pdf: Path,
+    signature_png: Path,
+    pdf: PdfInspection,
+    signature: SignatureInspection,
+    placements: Sequence[Placement],
+    input_profile: PlacementProfile | None,
+    overwrite: bool = False,
+    finalize: Callable[[PlacementProfile, Path], None] | None = None,
+) -> PlacementProfile:
+    """Apply approved placements and bind the final profile to the commit."""
+    profile = build_final_profile(
+        source_sha256=pdf.sha256,
+        pages=pdf.pages,
+        placements=placements,
+        input_profile=input_profile,
+    )
+    stamp_l0(
+        input_pdf,
+        signature_png,
+        output_pdf,
+        placements,
+        pages=pdf.pages,
+        signature=signature,
+        overwrite=overwrite,
+        finalize=partial(finalize, profile) if finalize is not None else None,
+    )
+    return profile
+
+
+class ReviewSession(ReviewCredential):
     """Private state and shared signing pipeline for one fixed invocation."""
 
     def __init__(
@@ -133,6 +195,7 @@ class ReviewSession:
         overwrite: bool = False,
         l1_signer: L1Signer | None = None,
     ) -> None:
+        super().__init__()
         if not 0 < default_signature_width <= 1:
             raise ValueError(
                 "default signature width must be greater than 0 and at most 1"
@@ -146,16 +209,10 @@ class ReviewSession:
         self._default_signature_width = default_signature_width
         self._overwrite = overwrite
         self._l1_signer = l1_signer
-        self._token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
         self._state: Literal["active", "saving", "saved", "closed"] = "active"
         self._result: PlacementProfile | None = None
         self._lock = Lock()
         self._finished = Event()
-
-    @property
-    def token(self) -> str:
-        """Return the secret used only to bootstrap the local browser session."""
-        return self._token
 
     @property
     def input_pdf(self) -> Path:
@@ -188,10 +245,6 @@ class ReviewSession:
             default_signature_width=self._default_signature_width,
         )
 
-    def matches_token(self, candidate: str | None) -> bool:
-        """Compare an untrusted credential without ordinary string timing leakage."""
-        return candidate is not None and secrets.compare_digest(candidate, self._token)
-
     def save(self, placements: object) -> PlacementProfile:
         """Validate, stamp, and build the final profile for one save attempt."""
         validated = validate_placements(
@@ -205,28 +258,25 @@ class ReviewSession:
             self._state = "saving"
 
         try:
-            stamp_l0(
-                self._input_pdf,
-                self._signature_png,
-                self._output_pdf,
-                validated,
-                pages=self._pdf.pages,
+            return sign_review_pdf(
+                input_pdf=self._input_pdf,
+                output_pdf=self._output_pdf,
+                signature_png=self._signature_png,
+                pdf=self._pdf,
                 signature=self._signature,
-                overwrite=self._overwrite,
-                finalize=(
-                    self._l1_signer.sign if self._l1_signer is not None else None
-                ),
-            )
-            return build_final_profile(
-                source_sha256=self._pdf.sha256,
-                pages=self._pdf.pages,
                 placements=validated,
                 input_profile=self._input_profile,
+                overwrite=self._overwrite,
+                finalize=self._finalize_l1 if self._l1_signer is not None else None,
             )
         except Exception:
             with self._lock:
                 self._state = "active"
             raise
+
+    def _finalize_l1(self, _profile: PlacementProfile, path: Path) -> None:
+        assert self._l1_signer is not None
+        self._l1_signer.sign(path)
 
     def finish_save(self, profile: PlacementProfile) -> None:
         """Consume the session after FastAPI has completed the success response."""
@@ -285,7 +335,7 @@ class _SessionProtectionMiddleware(BaseHTTPMiddleware):
         self,
         app: ASGIApp,
         *,
-        session: ReviewSession,
+        session: ReviewAccess,
         allowed_hosts: set[str],
     ) -> None:
         super().__init__(app)
@@ -323,12 +373,12 @@ class _SessionProtectionMiddleware(BaseHTTPMiddleware):
         return _harden(await call_next(request))
 
 
-def create_review_app(
-    session: ReviewSession,
+def create_protected_review_app(
+    session: ReviewAccess,
     *,
     frontend_directory: Path | None = None,
 ) -> FastAPI:
-    """Create the narrowly scoped ASGI application for one review session."""
+    """Set up the shared authentication, frontend and security headers."""
     app = FastAPI(
         title="PDF Signoff local review",
         docs_url=None,
@@ -369,6 +419,17 @@ def create_review_app(
         if frontend_index is None:
             raise HTTPException(status_code=404, detail="Frontend is not installed.")
         return FileResponse(frontend_index, media_type="text/html")
+
+    return app
+
+
+def create_review_app(
+    session: ReviewSession,
+    *,
+    frontend_directory: Path | None = None,
+) -> FastAPI:
+    """Create the narrowly scoped ASGI application for one PDF."""
+    app = create_protected_review_app(session, frontend_directory=frontend_directory)
 
     @app.get("/api/document", include_in_schema=False)
     async def document() -> FileResponse:
@@ -516,7 +577,7 @@ class ReviewServer:
                 logging.getLogger(__name__).error("Review server did not stop cleanly.")
         if self._socket is not None:
             self._socket.close()
-        session: ReviewSession = self.app.state.review_session
+        session: ReviewAccess = self.app.state.review_session
         session.close()
 
     def __enter__(self) -> ReviewServer:
